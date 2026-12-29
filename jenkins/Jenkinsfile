@@ -2,49 +2,88 @@ pipeline {
   agent any
 
   environment {
-    REGISTRY = "pycharmedme"
+    REGISTRY  = "pycharmedme"
     IMAGE_TAG = "${BUILD_NUMBER}"
+    REPO_URL  = "github.com/PyCharmedMe/security-events-platform.git"
   }
 
   stages {
-    stage('Docker Login') {
-        steps {
-            withCredentials([usernamePassword(
-            credentialsId: 'dockerhub-creds',
-            usernameVariable: 'DOCKER_USER',
-            passwordVariable: 'DOCKER_PASS'
-            )]) {
-            sh '''
-                echo $DOCKER_PASS | docker login -u $DOCKER_USER --password-stdin
-            '''
-            }
+    stage('Guard Against CI Loop') {
+      steps {
+        script {
+          def lastCommitMsg = sh(script: 'git log -1 --pretty=%B', returnStdout: true).trim()
+          if (lastCommitMsg.contains('[skip ci]')) {
+            currentBuild.result = 'ABORTED'
+            error('Skipping build triggered by Jenkins manifest update.')
+          }
         }
+      }
     }
 
-
-    stage('Build & Push Ingestor') {
+    stage('Scan K8s Manifests (Trivy IaC)') {
       steps {
         sh '''
-          docker build -t $REGISTRY/ingestor:$IMAGE_TAG services/ingestor
-          docker push $REGISTRY/ingestor:$IMAGE_TAG
+          trivy config --severity HIGH,CRITICAL --exit-code 0 k8s/
         '''
       }
     }
 
-    stage('Update Manifests') {
-        steps {
-            withCredentials([string(credentialsId: 'git-token', variable: 'GIT_TOKEN')]) {
-            sh '''
-                git config user.email "jenkins@ci.local"
-                git config user.name "jenkins"
-
-                sed -i "s|image: pycharmedme/ingestor:.*|image: pycharmedme/ingestor:$IMAGE_TAG|" k8s/ingestor/deployment.yaml
-
-                git add k8s/ingestor/deployment.yaml
-                git commit -m "Update ingestor image to $IMAGE_TAG"
-                git push https://$GIT_TOKEN@github.com/PyCharmedMe/security-events-platform.git
-            '''
-            }
-        }
+    stage('Build Images') {
+      steps {
+        sh '''
+          docker build -t $REGISTRY/ingestor:$IMAGE_TAG services/ingestor
+          docker build -t $REGISTRY/analyzer:$IMAGE_TAG services/analyzer
+        '''
+      }
     }
+
+    stage('Security Scan Images (Trivy)') {
+      steps {
+        sh '''
+          trivy image --severity HIGH,CRITICAL --exit-code 1 --ignore-unfixed $REGISTRY/ingestor:$IMAGE_TAG
+          trivy image --severity HIGH,CRITICAL --exit-code 1 --ignore-unfixed $REGISTRY/analyzer:$IMAGE_TAG
+        '''
+      }
+    }
+
+    stage('Docker Login & Push') {
+      steps {
+        withCredentials([usernamePassword(
+          credentialsId: 'dockerhub-creds',
+          usernameVariable: 'DOCKER_USER',
+          passwordVariable: 'DOCKER_PASS'
+        )]) {
+          sh '''
+            echo "$DOCKER_PASS" | docker login -u "$DOCKER_USER" --password-stdin
+            docker push $REGISTRY/ingestor:$IMAGE_TAG
+            docker push $REGISTRY/analyzer:$IMAGE_TAG
+          '''
+        }
+      }
+    }
+
+    stage('Update Manifests (GitOps)') {
+      steps {
+        withCredentials([string(credentialsId: 'git-token', variable: 'GIT_TOKEN')]) {
+          sh '''
+            git config user.email "jenkins@ci.local"
+            git config user.name "jenkins"
+
+            sed -i "s|image: ${REGISTRY}/ingestor:.*|image: ${REGISTRY}/ingestor:${IMAGE_TAG}|g" k8s/ingestor/deployment.yaml
+            sed -i "s|image: ${REGISTRY}/analyzer:.*|image: ${REGISTRY}/analyzer:${IMAGE_TAG}|g" k8s/analyzer/deployment.yaml
+
+            git add k8s/ingestor/deployment.yaml k8s/analyzer/deployment.yaml
+            git diff --cached --quiet || git commit -m "Update images to ${IMAGE_TAG} [skip ci]"
+            git push https://${GIT_TOKEN}@${REPO_URL} HEAD:main
+          '''
+        }
+      }
+    }
+  }
+
+  post {
+    always {
+      sh 'docker logout || true'
+    }
+  }
 }
