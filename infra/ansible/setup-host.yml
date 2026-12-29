@@ -1,0 +1,81 @@
+---
+- name: Setup Local DevSecOps Host on Ubuntu
+  hosts: localhost
+  connection: local
+  become: true
+
+  tasks:
+    - name: Install base dependencies
+      apt:
+        name:
+          - curl
+          - git
+          - ca-certificates
+          - gnupg
+          - lsb-release
+          - fontconfig
+          - openjdk-17-jre
+          - apt-transport-https
+        state: present
+        update_cache: true
+
+    - name: Install Docker
+      shell: |
+        curl -fsSL https://get.docker.com | sh
+      args:
+        creates: /usr/bin/docker
+
+    - name: Add Jenkins GPG key and repository
+      shell: |
+        wget -O /usr/share/keyrings/jenkins-keyring.asc https://pkg.jenkins.io/debian-stable/jenkins.io-2023.key
+        echo "deb [signed-by=/usr/share/keyrings/jenkins-keyring.asc] https://pkg.jenkins.io/debian-stable binary/" > /etc/apt/sources.list.d/jenkins.list
+      args:
+        creates: /etc/apt/sources.list.d/jenkins.list
+
+    - name: Install Jenkins
+      apt:
+        name: jenkins
+        state: present
+        update_cache: true
+
+    - name: Add jenkins and current user to docker group
+      user:
+        name: "{{ item }}"
+        groups: docker
+        append: true
+      loop:
+        - jenkins
+        - "{{ lookup('env', 'SUDO_USER') | default('ubuntu', true) }}"
+
+    - name: Restart Jenkins to apply docker group
+      systemd:
+        name: jenkins
+        state: restarted
+        enabled: true
+
+    - name: Install Trivy
+      shell: |
+        curl -sfL https://raw.githubusercontent.com/aquasecurity/trivy/main/contrib/install.sh | sh -s -- -b /usr/local/bin
+      args:
+        creates: /usr/local/bin/trivy
+
+    - name: Install K3s (Lightweight Kubernetes)
+      shell: |
+        curl -sfL https://get.k3s.io | INSTALL_K3S_EXEC="--write-kubeconfig-mode 644" sh -
+      args:
+        creates: /usr/local/bin/k3s
+
+    - name: Ensure .kube directory exists for user
+      file:
+        path: "/home/{{ lookup('env', 'SUDO_USER') | default('ubuntu', true) }}/.kube"
+        state: directory
+        owner: "{{ lookup('env', 'SUDO_USER') | default('ubuntu', true) }}"
+        mode: "0755"
+
+    - name: Copy K3s kubeconfig to user .kube/config
+      copy:
+        src: /etc/rancher/k3s/k3s.yaml
+        dest: "/home/{{ lookup('env', 'SUDO_USER') | default('ubuntu', true) }}/.kube/config"
+        remote_src: true
+        owner: "{{ lookup('env', 'SUDO_USER') | default('ubuntu', true) }}"
+        mode: "0600"
