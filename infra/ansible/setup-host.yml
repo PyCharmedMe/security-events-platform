@@ -79,3 +79,49 @@
         remote_src: true
         owner: "{{ lookup('env', 'SUDO_USER') | default('ubuntu', true) }}"
         mode: "0600"
+        
+    - name: Install python3-requests for SIEM Agent
+      apt:
+        name: python3-requests
+        state: present
+
+    - name: Ensure /opt/siem-agent directory exists
+      file:
+        path: /opt/siem-agent
+        state: directory
+        mode: "0755"
+
+    - name: Copy ubuntu_agent.py to /opt/siem-agent
+      copy:
+        src: "{{ playbook_dir }}/../../scripts/ubuntu_agent.py"
+        dest: /opt/siem-agent/ubuntu_agent.py
+        mode: "0755"
+
+    - name: Enable UFW logging (for nmap/port scan detection)
+      command: ufw logging on
+      ignore_errors: true
+
+    - name: Create systemd service for SIEM Agent
+      copy:
+        dest: /etc/systemd/system/siem-agent.service
+        mode: "0644"
+        content: |
+          [Unit]
+          Description=Mini SIEM Ubuntu Log Agent
+          After=network.target
+
+          [Service]
+          ExecStart=/usr/bin/python3 /opt/siem-agent/ubuntu_agent.py
+          Restart=always
+          RestartSec=5
+          User=root
+
+          [Install]
+          WantedBy=multi-user.target
+
+    - name: Enable and start siem-agent service
+      systemd:
+        name: siem-agent
+        daemon_reload: true
+        enabled: true
+        state: restarted

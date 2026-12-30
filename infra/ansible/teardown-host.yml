@@ -1,0 +1,64 @@
+---
+- name: Teardown Local DevSecOps Lab on Ubuntu
+  hosts: localhost
+  connection: local
+  become: true
+
+  tasks:
+    - name: Stop and disable SIEM Agent service
+      systemd:
+        name: siem-agent
+        state: stopped
+        enabled: false
+      ignore_errors: true
+
+    - name: Remove SIEM Agent files and service
+      file:
+        path: "{{ item }}"
+        state: absent
+      loop:
+        - /etc/systemd/system/siem-agent.service
+        - /opt/siem-agent
+
+    - name: Reload systemd daemon
+      systemd:
+        daemon_reload: true
+
+    - name: Uninstall K3s (removes cluster, ArgoCD, and all pods)
+      command: /usr/local/bin/k3s-uninstall.sh
+      args:
+        removes: /usr/local/bin/k3s-uninstall.sh
+
+    - name: Remove user kubeconfig
+      file:
+        path: "/home/{{ lookup('env', 'SUDO_USER') | default('ubuntu', true) }}/.kube/config"
+        state: absent
+
+    - name: Stop and purge Jenkins
+      apt:
+        name: jenkins
+        state: absent
+        purge: true
+        autoremove: true
+      ignore_errors: true
+
+    - name: Remove Jenkins repo and data directories
+      file:
+        path: "{{ item }}"
+        state: absent
+      loop:
+        - /etc/apt/sources.list.d/jenkins.list
+        - /usr/share/keyrings/jenkins-keyring.asc
+        - /var/lib/jenkins
+
+    - name: Remove Trivy binary
+      file:
+        path: /usr/local/bin/trivy
+        state: absent
+
+    - name: Clean up local Mini SIEM Docker containers and images
+      shell: |
+        docker rm -f ingestor analyzer 2>/dev/null || true
+        docker network rm siem-net 2>/dev/null || true
+        docker rmi -f $(docker images -q 'pycharmedme/*') 2>/dev/null || true
+      ignore_errors: true
