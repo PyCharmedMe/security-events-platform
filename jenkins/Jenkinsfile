@@ -23,7 +23,7 @@ pipeline {
     stage('Scan K8s Manifests (Trivy IaC)') {
       steps {
         sh '''
-          trivy config --severity HIGH,CRITICAL --exit-code 0 k8s/
+          trivy config --severity HIGH,CRITICAL --exit-code 1 k8s/
         '''
       }
     }
